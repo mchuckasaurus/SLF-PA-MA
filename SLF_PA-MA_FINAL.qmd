@@ -1,0 +1,690 @@
+---
+title: "SLF_MA-PA"
+format: html
+editor: visual
+---
+
+## Quarto
+
+Quarto enables you to weave together content and executable code into a finished document. To learn more about Quarto see <https://quarto.org>.
+
+## Running Code
+
+When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
+
+```{r}
+Sys.getenv("PROJ_LIB")      # if this shows a PostgreSQL path, that's the culprit
+Sys.setenv(PROJ_LIB  = system.file("proj", package = "sf"))
+Sys.setenv(PROJ_DATA = system.file("proj", package = "sf"))
+system.file("proj", package = "sf")   # must NOT be "" (empty)
+
+if (!requireNamespace("pacman", quietly = TRUE))
+  
+  
+  
+  #install.packages("pacman")
+  
+pacman::p_load(tidyverse, sf, ggspatial, tidyterra, terra, tmap, viridis, RColorBrewer,spmodel, geodata, blockCV, readr, tigris, foreign, dplyr, read_excel,readOffice, officer, gpkg,readxl )
+
+#install.packages("gpkg")
+
+options(tigris_use_cache = TRUE)
+#install.packages(c('alphahull', 'DescTools', 'geosphere', 'maps', 'parsedate'))
+
+library(sf)
+
+Penn_sf <- read_sf("Z:/Pennsylvania_County_Boundaries.shp")
+
+berks <- read_sf("Z:/BerksCounty_AgriculturalSecurityArea202505.csv")
+
+library(gpkg)
+
+Sys.getenv("PROJ_LIB")
+Sys.getenv("PROJ_DATA")
+Sys.getenv("GDAL_DATA")
+system.file("proj", package = "sf")
+system.file("proj", package = "terra")
+
+remotes::install_github("ieco-lab/lydemapr",
+                        build_vignettes = FALSE,
+                        dependencies = FALSE,
+                        upgrade = "never")
+library(officer)
+
+Neo_biota <- read_docx("Z:/Final Project SLF PA-MA - Copy/neobiota_-106-177041-s001.docx")
+
+```
+
+You can add options to executable code like this
+
+```{r}
+library(tidyverse); library(sf); library(terra); library(lubridate);library(readxl)
+
+
+# raster once, from the state boundary
+MA_5070 <- st_transform(read_sf("Z:/Lab6_F26 (1)/Lab6_F26/data/MA_blockgrp_geo_five_towns2.shp"), 5070)   # fresh, geometry intact
+
+Sys.unsetenv(c("PROJ_LIB", "PROJ_DATA", "GDAL_DATA"))
+
+r <- rast(ext(vect(MA_5070)), resolution = 10000, crs = "EPSG:5070")
+
+slf_MA <-read_excel("Z:/SLF_MA_LAT_LONG_2.xls")
+
+
+# year first, only positive values were available from this shapefile 
+slf_MA<- slf_MA |>
+  mutate(bio_year = SLF_DateFound)
+
+Sys.setenv(PROJ_LIB  = system.file("proj", package = "sf"))
+Sys.setenv(PROJ_DATA = system.file("proj", package = "sf"))
+
+library(tidyverse); library(sf); library(terra)
+library(tigris); library(ggspatial); library(tmap)
+options(tigris_use_cache = TRUE)
+
+library(gpkg)
+
+library(tidyverse); library(sf); library(terra); library(spmodel)
+library(geodata); library(pROC); library(blockCV); library(dplyr)
+
+library(readr)
+lyde <- read_csv("Z:/Final Project SLF PA-MA - Copy/lyde_10k.csv")
+View(lyde)
+
+# Aggregate to ~10 km cells so spglm is tractable (see note below)
+
+slf_sf <- lyde |>
+  filter(!is.na(latitude), !is.na(longitude)) |>
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326) |>
+  st_transform(5070)                     # equal-area CRS, units in meters
+
+names(slf_sf)
+data(lyde)
+
+library(dplyr); library(ggplot2); library(sf); library(tigris); library(readr)
+options(tigris_use_cache = TRUE)
+
+# 1. read the CSV and make points
+lyde <- read_csv("Z:/Final Project SLF PA-MA - Copy/lyde_10k.csv") |>
+  mutate(lyde_density = factor(lyde_density,
+                               levels = c("Unpopulated", "low", "medium", "high")))
+
+lyde_sf <- lyde |>
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326, remove = FALSE)
+
+# 2. keep only points inside PA or MA, labeled by state
+states_sel <- states(cb = TRUE, year = 2022, class = "sf") |>
+  filter(STUSPS %in% c("PA", "MA")) |>
+  select(STUSPS) |>
+  st_transform(4326)
+
+lyde_pa_ma <- lyde_sf |>
+  st_join(states_sel, join = st_within, left = FALSE)
+
+table(lyde_pa_ma$STUSPS)
+nrow(lyde_sf); nrow(lyde_pa_ma)   # how many points were kept
+
+# 3. map: points where lyde_present is TRUE, colored by year found
+pts <- lyde_pa_ma |> filter(lyde_present)
+
+ggplot() +
+  geom_sf(data = states_sel, fill = NA, color = "grey40") +
+  geom_sf(data = pts, aes(color = factor(bio_year)), size = 2, alpha = 0.7) +
+  scale_color_brewer(palette = "YlOrRd", name = "Year found") +
+  facet_wrap(~ STUSPS) +
+  theme_minimal()
+
+
+v <- vect(slf_sf)
+r <- rast(ext(v), resolution = 10000, crs = crs(v))
+slf_sf$cell <- cellFromXY(r, st_coordinates(slf_sf))
+
+model_data <- slf_sf |>
+  st_drop_geometry() |>
+  group_by(cell) |>
+  summarise(
+    presence   = as.integer(any(lyde_present, na.rm = TRUE)),
+    first_year = if (any(lyde_present, na.rm = TRUE))
+      min(bio_year[lyde_present %in% TRUE], na.rm = TRUE) else NA_real_,
+    .groups = "drop"
+  ) |>
+  mutate(x = xyFromCell(r, cell)[, 1],
+         y = xyFromCell(r, cell)[, 2]) |>
+  st_as_sf(coords = c("x", "y"), crs = 5070) |>
+  mutate(SLF = factor(presence, levels = c(0, 1), labels = c("Absent", "Present")))
+
+table(model_data$SLF)
+
+Penn_sf <- tigris::states(cb = TRUE, year = 2022) |>
+  filter(STUSPS == "PA") |>
+  st_transform(st_crs(model_data))
+
+#| fig-width: 7
+#| fig-height: 6
+ggplot() +
+  geom_sf(data = Penn_sf, fill = "grey95", color = "grey40", linewidth = 0.3) +
+  geom_sf(data = model_data, aes(color = SLF, shape = SLF), size = 1, alpha = 0.7) +
+  scale_color_manual(values = c(Absent = "steelblue", Present = "orange")) +
+  scale_shape_manual(values = c(Absent = 16, Present = 17)) +
+  annotation_scale(location = "bl", width_hint = 0.25) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         style = north_arrow_minimal()) +
+  labs(title = "Study area: Pennsylvania",
+       subtitle = "Spotted lanternfly presence/absence records",
+       color = "SLF", shape = "SLF") +
+  theme_bw() +
+  theme(legend.position = "bottom")
+
+#| fig-width: 7
+#| fig-height: 6
+tmap_mode("plot")
+
+tm_shape(Penn_sf) +
+  tm_polygons(fill = "grey95", col = "grey40", lwd = 0.5) +
+  tm_shape(model_data) +
+  tm_dots(fill = "SLF", size = 0.3,
+          fill.scale  = tm_scale_categorical(values = c(Absent = "steelblue", Present = "orange")),
+          fill.legend = tm_legend(title = "SLF", position = tm_pos_out("right", "center"))) +
+  tm_scalebar(position = c("left", "bottom")) +
+  tm_compass(position = c("right", "top")) +
+  tm_title("Study area: Pennsylvania")
+
+```
+
+```{r}
+
+# prediting presence in MA 
+# --- seeds and cells ---
+
+library(sf); library(tidyverse); library(tigris); library(terra)
+options(tigris_use_cache = TRUE)
+
+states <- tigris::states(cb = TRUE, year = 2022) |>
+  filter(STUSPS %in% c("PA", "MA")) |>
+  st_transform(5070)
+
+cells <- st_make_grid(states, cellsize = 10000) |>
+  st_sf() |>
+  st_join(states["STUSPS"], left = FALSE, largest = TRUE) |>
+  mutate(cell_id = row_number())
+
+# make sure slf_sf has a numeric year (edit the source column name)
+slf_sf <- slf_sf |> mutate(year = lubridate::year(bio_year))
+stopifnot(inherits(slf_sf, "sf"), "bio_year" %in% names(slf_sf))
+
+first <- slf_sf |>
+  st_transform(5070) |>
+  st_join(cells["cell_id"]) |>
+  st_drop_geometry() |>
+  filter(!is.na(cell_id)) |>
+  group_by(cell_id) |>
+  summarise(first_year = min(bio_year, na.rm = TRUE))
+
+
+cells <- left_join(cells, first, by = "cell_id")
+
+cells |>
+  st_drop_geometry() |>
+  filter(!is.na(first_year)) |>
+  count(STUSPS, first_year)
+
+# year: use whichever line matches class(bio_year)
+slf_sf <- slf_sf |> mutate(year = as.integer(bio_year))   # if it's a number or a plain "2019"-style string
+slf_sf <- slf_sf |> mutate(year = lubridate::year(bio_year))   # if it's a Date/POSIXct
+
+slf_sf <- slf_sf |> mutate(year = lubridate::year(lubridate::parse_date_time(bio_year, orders = c("ymd","mdy","dmy"))))  # if it's a date string
+
+summary(slf_sf$year)   # plausible years, no NAs
+stopifnot(inherits(slf_sf, "sf"), "year" %in% names(slf_sf))
+
+# 1. build year
+slf_sf <- slf_sf |> mutate(year = as.integer(bio_year))
+summary(slf_sf$year)   # plausible years, no NAs
+stopifnot(inherits(slf_sf, "sf"), "year" %in% names(slf_sf))
+
+# 2. first year per cell
+first <- slf_sf |>
+  filter(!is.na(year)) |>
+  st_transform(5070) |>
+  st_join(cells["cell_id"]) |>
+  st_drop_geometry() |>
+  filter(!is.na(cell_id)) |>
+  group_by(cell_id) |>
+  summarise(first_year = min(year))
+
+# 3. drop any stale first_year columns, then join once
+cells <- cells |>
+  select(-any_of(c("first_year", "first_year.x", "first_year.y"))) |>
+  left_join(first, by = "cell_id")
+
+# 4. check both states have seed cells
+cells |>
+  st_drop_geometry() |>
+  filter(!is.na(first_year)) |>
+  count(STUSPS, first_year)
+
+library(sf); library(terra); library(tidyverse)
+
+# --- impervious: same product (FctImp), both states ---
+ma_r_2014 <- rast("Z:/Final Project SLF PA-MA/MA_ 2014_Annual_NLCD_FctImp_2014_CU_C1V2_1ea9469a-2b95-4bd8-af77-48355384a6b0.tiff")
+
+pa_r_2014 <- rast("Z:/Final Project SLF PA-MA/PA_2014_Annual_NLCD_FctImp_2014_CU_C1V2_4c740cc2-274f-4b30-a53a-a3b19cedd1a6.tiff")   # FctImp, not ImpDsc
+
+stopifnot(same.crs(  ma_r_2014,  pa_r_2014))
+imp <- merge( pa_r_2014,ma_r_2014)             # use mosaic(..., fun = "first") if tiles overlap
+names(imp) <- "imperv"
+imp[imp > 100] <- NA                 # nodata codes like 255
+plot(imp)
+
+# --- climate ---
+bio <- rast("Z:/wc2.1_2.5m_bio/wc2.1_2.5m_bio_1.tif")
+names(bio) <- "bio1"
+
+
+# --- extraction ---
+lyde_pa_ma <- st_centroid(cells)            
+
+cells$bio1 <- terra::extract(bio, vect(st_transform(lyde_pa_ma, crs(bio))), ID = FALSE)$bio1
+
+cells$imperv <- terra::extract(imp, vect(st_transform(cells, crs(imp))),
+                               fun = mean, na.rm = TRUE, ID = FALSE)[[1]]
+
+colSums(is.na(st_drop_geometry(cells)[, c("bio1", "imperv")]))
+cells <- tidyr::drop_na(cells, bio1, imperv)    # coastal/edge cells
+
+lyde_pa_ma <- st_centroid(cells)            # refresh so cen carries first_year, bio1,
+
+lyde_pa_ma_1 <- lyde_pa_ma
+
+lyde_pa_ma_1  <- lyde_pa_ma_1  |> mutate(across(where(is.logical), as.integer))
+
+colSums(is.na(st_drop_geometry(cells)[, c("bio1", "imperv")]))   # check for NAs
+
+intro <- c(PA = 2014, MA = 2021)
+last_year <- 2025
+
+presence <- map_dfr(names(intro), function(s) {
+  cs <- dplyr::filter(lyde_pa_ma, STUSPS == s)
+  map_dfr((intro[[s]] + 1):last_year, function(yr) {
+    infested <- dplyr::filter(cs, !is.na(first_year), first_year < yr)
+    at_risk  <- dplyr::filter(cs, is.na(first_year) | first_year >= yr)
+    if (nrow(infested) == 0 || nrow(at_risk) == 0) return(NULL)
+    nn <- st_nearest_feature(at_risk, infested)
+    at_risk |> st_drop_geometry() |>
+      mutate(year    = yr,
+             t_since = yr - intro[[s]],
+             dist_km = as.numeric(st_distance(at_risk, infested[nn, ],
+                                              by_element = TRUE)) / 1000,
+             event   = as.integer(!is.na(first_year) & first_year == yr))
+  })
+})
+
+nrow(presence)                        # must be > 0
+table(presence$STUSPS, presence$event)      # events per state
+
+library(dplyr)
+
+origin_year <- 2014   # first SLF detection in Berks Co., PA
+
+presence2 <- presence |>
+  filter(!is.na(first_year), !is.na(imperv)) |>
+  mutate(years_to_arrive = first_year - year,
+         spread_km_yr    = dist_km / years_to_arrive)  
+
+library(ggplot2)
+ggplot(presence2, aes(imperv, spread_km_yr)) +
+  geom_point(alpha = .3) +
+  geom_smooth(method = "gam") +
+  scale_x_log10()   # imperv is heavily right-skewed
+
+cor.test(presence2$imperv, presence2$spread_km_yr, method = "spearman")
+
+m <- lm(first_year ~ dist_km + imperv + bio1, data = presence2)
+summary(m)
+
+library(survival)
+presence2$event <- 1
+coxph(Surv(years_to_arrive, event) ~ imperv + bio1 + dist_km, data = presence2)
+
+# --- hazard models ---
+m  <- glm(event ~ log1p(dist_km) * STUSPS + scale(imperv) * STUSPS +
+            bio1 + t_since * STUSPS,
+          family = binomial("cloglog"), data = presence)
+summary(m)
+
+presence_year_5 <- filter(presence , t_since <= 4)
+model_year5  <- update(m, data = presence_year_5)
+summary(model_year5)
+
+# --- radial spread rate (this was the missing piece) ---
+rate <- cells |> st_drop_geometry() |>
+  filter(!is.na(first_year)) |>
+  count(STUSPS, first_year, name = "n") |>
+  arrange(STUSPS, first_year) |>
+  group_by(STUSPS) |>
+  mutate(area_km2  = cumsum(n) * 100,
+         radius_km = sqrt(area_km2 / pi),
+         t_since   = first_year - intro[STUSPS]) |>
+  ungroup()
+
+ggplot(rate, aes(t_since, radius_km, color = STUSPS)) +
+  geom_point() + geom_smooth(method = "lm", se = FALSE)
+
+lm(radius_km ~ t_since * STUSPS, data = filter(rate, t_since <= 4))
+
+```
+
+```{r}
+
+
+
+# --- climate ---
+bio <- rast("Z:/wc2.1_2.5m_bio/wc2.1_2.5m_bio_1.tif")
+names(bio) <- "bio1"
+
+# --- extraction (cells and cen must already exist) ---
+lyde_pa_ma <- st_centroid(cells)            # BEFORE any use of cen
+
+lyde_pa_ma$bio1 <- terra::extract(bio, vect(st_transform(lyde_pa_ma, crs(bio))), ID = FALSE)$bio1
+
+lyde_pa_ma$imperv <- terra::extract(imp, vect(st_transform(lyde_pa_ma, crs(imp))),
+                                    fun = mean, na.rm = TRUE, ID = FALSE)[[1]]
+
+lyde_pa_ma_1 <-lyde_pa_ma
+
+colSums(is.na(st_drop_geometry(lyde_pa_ma_1 )[, c("bio1", "imperv")]))
+lyde_pa_ma_1  <- tidyr::drop_na(lyde_pa_ma_1 , bio1, imperv)    # coastal/edge cells
+
+lyde_pa_ma_1 <- st_centroid(lyde_pa_ma_1 )            # refresh so cen carries first_year, bio1,
+
+
+
+colSums(is.na(st_drop_geometry(lyde_pa_ma_1 )[, c("bio1", "imperv")]))   # check for NAs
+
+lyde_pa_ma_1  <- st_centroid(lyde_pa_ma_1 )   # refresh so cen carries first_year, bio1, imperv
+
+
+intro <- c(PA = 2014, MA = 2021)
+last_year <- 2025
+
+presence <- map_dfr(names(intro), function(s) {
+  cs <- dplyr::filter(lyde_pa_ma, STUSPS == s)
+  map_dfr((intro[[s]] + 1):last_year, function(yr) {
+    infested <- dplyr::filter(cs, !is.na(first_year), first_year < yr)
+    at_risk  <- dplyr::filter(cs, is.na(first_year) | first_year >= yr)
+    if (nrow(infested) == 0 || nrow(at_risk) == 0) return(NULL)
+    nn <- st_nearest_feature(at_risk, infested)
+    at_risk |> st_drop_geometry() |>
+      mutate(year    = yr,
+             t_since = yr - intro[[s]],
+             dist_km = as.numeric(st_distance(at_risk, infested[nn, ],
+                                              by_element = TRUE)) / 1000,
+             event   = as.integer(!is.na(first_year) & first_year == yr))
+  })
+})
+
+nrow(presence)                        # must be > 0
+table(presence$STUSPS, presence$event)      # events per state
+presence2_var <- presence %>% 
+  dplyr::select(bio1, imperv, dist_km,
+                STUSPS)
+
+#drop geometery
+presence2_var_no_geo <- presence2_var %>% st_drop_geometry()
+
+#remove NAs
+presence2_var_no_geo_corr <- na.omit(presence2_var_no_geo)
+
+#correlation between variables
+#cormat <- round(cor(presence2_var_no_geo_corr), 2)
+
+library(dplyr)
+library(sf)
+library(ggplot2)
+library(reshape2)   # for melt()
+
+## MUST SELECT YOUR VARIABLES HERE FIRST
+presence2_var <- presence %>% 
+  dplyr::select(bio1, imperv, dist_km, STUSPS)
+
+# drop geometry
+presence2_var_no_geo <- presence2_var %>% st_drop_geometry()
+
+# keep only numeric columns, then remove NAs
+presence2_var_no_geo_corr <- presence2_var_no_geo %>%
+  dplyr::select(where(is.numeric)) %>%
+  na.omit()
+
+# correlation between variables
+cormat <- round(cor(presence2_var_no_geo_corr), 2)
+
+# get upper triangle of the correlation matrix
+get_upper_tri <- function(cormat){
+  cormat[lower.tri(cormat)] <- NA
+  return(cormat)
+}
+upper_tri <- get_upper_tri(cormat)
+
+# put into graphing form
+melted_cormat_upper <- melt(upper_tri, na.rm = TRUE)
+
+# heatmap
+ggheatmap <- ggplot(melted_cormat_upper, aes(Var2, Var1, fill = value)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(low = "blue", high = "red", mid = "white",
+                       midpoint = 0, limits = c(-1, 1), space = "Lab",
+                       name = "Pearson\nCorrelation") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, vjust = 1,
+                                   size = 12, hjust = 1)) +
+  coord_fixed()
+
+ggheatmap
+ggheatmap
+
+
+summary (presence2_var)
+```
+
+```{r}
+
+lyde <- read_csv("Z:/lyde_10k.csv")
+names(lyde)
+table(lyde$lyde_present, useNA = "ifany")
+
+slf_sf <- lyde |>
+  filter(!is.na(latitude), !is.na(longitude)) |>
+  mutate(lyde_present = as.integer(lyde_present) == 1) |>
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326) |>
+  st_transform(5070)
+
+
+make_cells <- function(df, lon, lat, present, year, res = 10000) {
+  pts <- df |>
+    filter(!is.na({{lat}}), !is.na({{lon}})) |>
+    st_as_sf(coords = c(as_label(enquo(lon)), as_label(enquo(lat))), crs = 4326) |>
+    st_transform(5070)
+  
+  r <- terra::rast(terra::ext(terra::vect(pts)), resolution = res, crs = "EPSG:5070")
+  pts$cell <- terra::cellFromXY(r, st_coordinates(pts))
+  
+  cells <- pts |>
+    st_drop_geometry() |>
+    group_by(cell) |>
+    summarise(
+      presence   = as.integer(any({{present}} == 1, na.rm = TRUE)),
+      first_year = if (presence == 1) min({{year}}[which({{present}} == 1)], na.rm = TRUE) else NA_real_,
+      .groups = "drop"
+    )
+  
+  xy <- as_tibble(terra::xyFromCell(r, cells$cell))   # cell centres
+  st_as_sf(bind_cols(cells, xy), coords = c("x", "y"), crs = 5070)
+}
+
+library(readxl)
+
+slf_MA <- read_excel("Z:/SLF_MA_LAT_LONG_2.xls")
+
+head(slf_MA$SLF_DateFound)   # should be years, e.g. 2021
+unique(slf_MA$SLF_Status)    # check the spelling of "infested"
+
+pts <- slf_MA |>
+  mutate(found_year = as.numeric(SLF_DateFound)) |>
+  filter(SLF_Status == "infested", !is.na(found_year), !is.na(Lat), !is.na(Long)) |>
+  st_as_sf(coords = c("Long", "Lat"), crs = 4326, remove = FALSE) |>
+  st_transform(5070)
+
+ggplot(pts, aes(factor(found_year), Lat)) +
+  geom_boxplot(fill = "lightblue", color = "navy", outlier.shape = NA) +
+  geom_jitter(width = 0.15, height = 0, alpha = 0.5) +
+  labs(x = "Year SLF found in MA", y = "Latitude (°N)") +
+  theme_minimal()
+
+origin <- pts |> filter(found_year == min(found_year)) |> slice(1)
+pts$dist_km <- as.numeric(st_distance(pts, origin)) / 1000
+
+ggplot(pts, aes(factor(found_year), dist_km)) +
+  geom_boxplot(fill = "lightblue", color = "navy", outlier.shape = NA) +
+  geom_jitter(width = 0.15, height = 0, alpha = 0.5) +
+  labs(x = "Year SLF detected", y = "Distance from first detection (km)") +
+  theme_minimal()
+```
+
+library(tidyverse); library(sf); library(lubridate)
+
+slf_MA_1 \<- slf_MA \|\>
+
+st_drop_geometry() \|\>
+
+mutate(SLF_DateFound = as.Date(SLF_DateFound),
+
+found_year = year(SLF_DateFound))
+
+```{r}
+
+library(tidyverse); library(sf); library(lubridate)
+library(sf)
+library(terra)
+
+st_crs(5070)$input   # should print "EPSG:5070" with no PROJ warning
+rast(xmin = 0, xmax = 1, ymin = 0, ymax = 1, crs = "EPSG:5070")
+
+
+r <- rast(ext(slf_sf), resolution = 10000, crs = "EPSG:5070")
+slf_sf$cell <- cellFromXY(r, st_coordinates(slf_sf))
+
+model_data <- slf_sf |>
+  group_by(cell) |>
+  summarise(presence = as.integer(any(lyde_present)),   # present in any survey
+            first_year = suppressWarnings(min(bio_year[lyde_present], na.rm = TRUE)),
+            .groups = "drop") |>
+  mutate(geometry = st_centroid(geometry))              # one point per cell
+
+plot(model_data)
+
+# same for MA pattern growth/spread
+
+SLF_presence_MA<- slf_MA |>
+  mutate(found_year = as.numeric(SLF_DateFound),
+         infested   = SLF_Status == "infested")
+
+SLF_presence_MA |>
+  filter(infested, !is.na(found_year)) |>
+  ggplot(aes(x = factor(found_year), y = Lat)) +
+  geom_boxplot(fill = "lightblue", color = "navy", outlier.shape = NA)         +
+  geom_jitter(width = 0.15, alpha = 0.5) +
+  labs(x = "Year SLF found in MA", y = "Latitude") +
+  theme_minimal()
+
+library(sf)
+
+pts <- SLF_presence_MA |>
+  filter(infested, !is.na(found_year), !is.na(Lat), !is.na(Long)) |>
+  st_as_sf(coords = c("Long", "Lat"), crs = 4326) |>
+  st_transform(5070)
+
+origin <- pts |> filter(found_year == min(found_year)) |> slice(1)  # earliest town
+pts$dist_km <- as.numeric(st_distance(pts, origin)) / 1000
+
+ggplot(pts, aes(x = factor(found_year), y = dist_km)) +
+  geom_boxplot(fill = "lightblue", color = "navy",outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.5)
+labs(x = "Year SLF Detected in MA", y = "Distance from first detection MA (km)") +
+  theme_minimal()
+
+# Towns newly infested each year
+SLF_presence_MA |>
+  filter(infested) |>
+  count(found_year) |>
+  ggplot(aes(factor(found_year),n)) +
+  geom_col(color = "red",fill = "orange" ) +
+  labs(x = "Year SLF Presence Detected", y = "Number of MA towns")
+
+ggplot(pts) +
+  geom_sf(aes(color = factor(found_year)), size = 3) +
+  scale_color_brewer(palette = "YlOrRd", name = "Year found, MA") +
+  theme_minimal()
+
+
+
+#presence in PA
+
+library(dplyr)
+library(ggplot2)
+
+#County_growth_data |>
+ # filter(slf_status == "infestation") |>   # or filter(infested) if it's TRUE/FALSE
+#  count(STUSPS) |>
+#  ggplot(aes(x = reorder(STUSPS, -n), y = n)) +
+#  geom_col(fill = "firebrick") +
+#  labs(x = "State", y = "Infested counties",
+#       title = "Counties with SLF infestation per state in 2026") +
+#  theme_minimal()
+
+#presence in PA
+library(dplyr); library(ggplot2); library(sf)
+
+
+lyde <- read_csv("Z:/lyde_10k.csv")
+names(lyde)
+table(lyde$lyde_present, useNA = "ifany")
+
+slf_sf <- lyde |>
+  filter(!is.na(latitude), !is.na(longitude)) |>
+  mutate(lyde_present = as.integer(lyde_present) == 1) |>
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326) |>
+  st_transform(5070)
+
+
+lyde_sf |>
+  filter(TRUE, !is.na(bio_year)) |>
+  mutate(Lat = st_coordinates(st_transform(geometry, 4326))[, 2]) |>
+  ggplot(aes(x = factor(bio_year), y = Lat)) +
+  geom_boxplot(fill = "lightblue", color = "navy", outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.5) +
+  labs(x = " SLF found within Latitude/Location of PA", y = "Latitude") +
+  theme_minimal()
+
+
+pts <- slf_sf  |>
+  filter(lyde_present)            # keep only TRUE records
+
+ggplot(pts) +
+  geom_sf(aes(color = factor(bio_year)), size = 3) +
+  scale_color_brewer(palette = "YlOrRd", name = "Year found, PA") +
+  theme_minimal()
+
+# Towns infested each year
+#lyde_pa_ma |>
+#  filter(lyde_present == 1, !is.na(bio_year)) |>
+ # count(bio_year) |>
+#  ggplot(aes(factor(bio_year), n)) +
+#  geom_col(color = "red", fill = "orange") +
+#  labs(x = "Year SLF Presence Detected", y = "Number of presence records")
+
+
+
+
+```
+
+The `echo: false` option disables the printing of code (only output is displayed).
